@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Calibração OBT</title>
+  
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+
+  <style>
+    /* O background inicia transparente, mas o MIT pode pintar dinamicamente */
+    body { margin: 0; padding: 0; background-color: transparent; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; transition: background-color 0.3s; }
+    
+    /* Moldura redonda com a sua nova cor #00D3B3 */
+    #container { position: relative; width: 95vw; height: 95vw; max-width: 380px; max-height: 380px; border-radius: 50%; overflow: hidden; border: 4px solid #00D3B3; box-shadow: 0 4px 20px rgba(0, 211, 179, 0.3); }
+    video, canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; transform: rotateY(180deg); }
+    
+    /* Scanner de calibração */
+    #scanner { position: absolute; top: 0; left: 0; width: 100%; height: 3px; background: #00D3B3; box-shadow: 0 0 15px #00D3B3; z-index: 10; display: none; animation: scan 1.5s infinite linear; }
+    @keyframes scan { 0% { top: 0%; } 100% { top: 100%; } }
+  </style>
+</head>
+<body>
+
+  <div id="container">
+    <div id="scanner"></div>
+    <video id="webcam" autoplay playsinline muted></video>
+    <canvas id="saida"></canvas>
+  </div>
+
+  <script>
+    const videoElement = document.getElementById('webcam');
+    const scanner = document.getElementById('scanner');
+    
+    // Variáveis de Calibração
+    let modoCalibracao = ""; 
+    let tempoCalibracao = 0;
+    let arrayEar = [];
+
+    const faceMesh = new FaceMesh({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}` });
+    faceMesh.setOptions({ maxNumFaces: 1, refineLandmarks: true, minDetectionConfidence: 0.6 });
+    faceMesh.onResults(onResults);
+
+    const camera = new Camera(videoElement, {
+      onFrame: async () => {
+        await faceMesh.send({image: videoElement});
+      },
+      width: 360, height: 360
+    });
+    camera.start().then(() => { 
+        if (window.AppInventor) window.AppInventor.setWebViewString("PRONTO");
+    });
+
+    // Ouvinte de comandos do MIT App Inventor
+    setInterval(() => {
+        if (window.AppInventor) {
+            let cmd = window.AppInventor.getWebViewString();
+            
+            // Controle dinâmico do fundo para sumir com o quadrado branco
+            if (cmd.startsWith("THEME")) {
+                let partes = cmd.split(",");
+                document.body.style.backgroundColor = partes[1];
+                window.AppInventor.setWebViewString("THEME_OK");
+            }
+            
+            // Disparadores de calibração
+            if (cmd === "CALIBRAR_ABERTO" && modoCalibracao === "") {
+                iniciarCalibracao("ABERTO");
+            }
+            if (cmd === "CALIBRAR_FECHADO" && modoCalibracao === "") {
+                iniciarCalibracao("FECHADO");
+            }
+        }
+    }, 200);
+
+    function iniciarCalibracao(modo) {
+        modoCalibracao = modo;
+        arrayEar = [];
+        tempoCalibracao = Date.now();
+        scanner.style.display = "block";
+        if (window.AppInventor) {
+            window.AppInventor.setWebViewString("CALIBRANDO_" + modo);
+        }
+    }
+
+    function onResults(results) {
+      if (modoCalibracao === "") return;
+
+      let elapsed = (Date.now() - tempoCalibracao) / 1000;
+      
+      // Coleta dados por exatamente 3 segundos
+      if (elapsed >= 3) {
+          scanner.style.display = "none";
+          
+          if (arrayEar.length > 0) {
+              let soma = arrayEar.reduce((a, b) => a + b, 0);
+              let media = (soma / arrayEar.length).toFixed(3); // Média científica com 3 casas decimais
+              
+              let resposta = modoCalibracao === "ABERTO" ? `RESULT_CALIB_ABERTO,${media}` : `RESULT_CALIB_FECHADO,${media}`;
+              modoCalibracao = "";
+              
+              if (window.AppInventor) {
+                  window.AppInventor.setWebViewString(resposta);
+              }
+          } else {
+              // Caso o rosto não tenha sido detectado em nenhum frame
+              modoCalibracao = "";
+              if (window.AppInventor) window.AppInventor.setWebViewString("ERRO_DETECCAO");
+          }
+          return;
+      }
+
+      if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+          const landmarks = results.multiFaceLandmarks[0];
+          const ear = (calcEAR(landmarks, 160, 144, 33, 133) + calcEAR(landmarks, 385, 380, 362, 263)) / 2;
+          arrayEar.push(ear);
+      }
+    }
+
+    function calcEAR(lm, top, bottom, left, right) {
+        const v = Math.hypot(lm[top].x - lm[bottom].x, lm[top].y - lm[bottom].y);
+        const h = Math.hypot(lm[left].x - lm[right].x, lm[left].y - lm[right].y);
+        return v / h;
+    }
+
+    // Desliga fisicamente o hardware da câmera ao trocar de tela/recarregar
+    window.addEventListener('beforeunload', () => {
+        if (camera) camera.stop();
+        if (videoElement && videoElement.srcObject) {
+            videoElement.srcObject.getTracks().forEach(track => track.stop());
+        }
+    });
+  </script>
+</body>
+</html>
